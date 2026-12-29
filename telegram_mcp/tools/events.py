@@ -231,6 +231,27 @@ def _maybe_autostart_feed() -> None:
         _start_feed(_feed_settle_ms)
 
 
+async def _check_event_chat(event, chat: Any) -> Tuple[bool, Any]:
+    """Return whether the access policies permit the event's chat, and its entity.
+
+    The given cached entity is used first; Telegram is asked only when it is needed.
+    """
+    chat_id = event.chat_id
+    if chat is None and any(isinstance(x, str) for x in get_blocked_chat_ids()):
+        try:
+            chat = await event.get_chat()
+        except Exception:
+            pass
+    if is_chat_blocked(chat_id, chat):
+        return False, chat
+    if not is_chat_allowed(chat_id, chat):
+        try:
+            chat = await event.get_chat()
+        except Exception:
+            chat = None
+    return is_chat_allowed(chat_id, chat), chat
+
+
 async def _on_new_incoming(event, account: Optional[str] = None) -> None:
     """Record incoming non-bot, non-self messages for the wait tools."""
     try:
@@ -242,10 +263,12 @@ async def _on_new_incoming(event, account: Optional[str] = None) -> None:
         if getattr(sender, "is_self", False) or getattr(event.message, "out", False):
             return
         chat_id = event.chat_id
-        if (is_chat_allowlist_enabled() or is_chat_blocklist_enabled()) and not is_chat_allowed(
-            chat_id, sender
-        ):
-            return
+        if is_chat_allowlist_enabled() or is_chat_blocklist_enabled():
+            # The sender is the chat only in private; a group has its own entity.
+            chat = sender if event.is_private else getattr(event, "chat", None)
+            allowed, _ = await _check_event_chat(event, chat)
+            if not allowed:
+                return
         if not event.is_private:
             _enqueue_group_message(event, sender, account)
             _get_activity_event().set()
@@ -503,19 +526,8 @@ async def _on_message_event(event, account: Optional[str] = None) -> None:
         # marked-id allowlist entries exactly as this check does.
         chat = getattr(event, "chat", None)
         if is_chat_allowlist_enabled() or is_chat_blocklist_enabled():
-            if chat is None and any(isinstance(x, str) for x in get_blocked_chat_ids()):
-                try:
-                    chat = await event.get_chat()
-                except Exception:
-                    pass
-            if is_chat_blocked(chat_id, chat):
-                return
-            if not is_chat_allowed(chat_id, chat):
-                try:
-                    chat = await event.get_chat()
-                except Exception:
-                    chat = None
-            if not is_chat_allowed(chat_id, chat):
+            allowed, chat = await _check_event_chat(event, chat)
+            if not allowed:
                 return
         msg = event.message
         topic_limited = False

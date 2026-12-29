@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from telethon.tl.types import Channel, ChatPhotoEmpty, User
 
 from telegram_mcp.tools import events
 
@@ -395,6 +396,33 @@ async def test_group_message_is_queued_apart_from_private(monkeypatch):
     assert hit["media"] == "photo"
     assert hit["sender_id"] == 111
     assert ("main", -100) not in events._pending_group_msgs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "variable, value, queued",
+    [
+        ("TELEGRAM_ALLOWED_CHAT_IDS", "111", False),
+        ("TELEGRAM_ALLOWED_CHAT_IDS", "@mygroup", True),
+        ("TELEGRAM_BLOCKED_CHAT_IDS", "111", True),
+        ("TELEGRAM_BLOCKED_CHAT_IDS", "@mygroup", False),
+    ],
+)
+async def test_group_message_access_uses_the_group_not_the_sender(
+    monkeypatch, variable, value, queued
+):
+    monkeypatch.delenv("TELEGRAM_ALLOWED_CHAT_IDS", raising=False)
+    monkeypatch.delenv("TELEGRAM_BLOCKED_CHAT_IDS", raising=False)
+    monkeypatch.setenv(variable, value)
+    group = Channel(id=999, title="Group", photo=ChatPhotoEmpty(), date=None, username="mygroup")
+    event = _group_event(
+        -1000000000999, 1, "hi", sender=User(id=111, first_name="Vanya", username="vanya")
+    )
+    event.chat = group
+
+    await events._on_new_incoming(event, "main")
+
+    assert (("main", -1000000000999) in events._pending_group_msgs) is queued
 
 
 @pytest.mark.asyncio
